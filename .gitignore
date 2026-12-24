@@ -1,0 +1,39 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.packages/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Runtime data & uploaded files
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/private_storage/*
+!backend/private_storage/.gitkeep
+backend/ml_artifacts/*
+!backend/ml_artifacts/.gitkeep
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db

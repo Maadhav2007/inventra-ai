@@ -1,0 +1,14 @@
+.venv
+.packages
+__pycache__
+*.pyc
+*.pyo
+.env
+.env.*
+!.env.example
+tests
+private_storage/*
+uploads/*
+ml_artifacts/*
+*.log
+.pytest_cache

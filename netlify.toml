@@ -1,0 +1,69 @@
+# INVENTRA AI — Netlify Production Configuration (Frontend)
+# Connects your Vite + React + TypeScript SPA to your cloud FastAPI backend.
+# Configure VITE_API_BASE_URL and VITE_WS_BASE_URL in:
+# Netlify Dashboard -> Site configuration -> Environment variables
+
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# Optional API proxy redirect (uncomment and set your real deployed backend HTTPS URL if you prefer same-origin /api/v1 calls):
+# [[redirects]]
+#   from = "/api/v1/*"
+#   to = "https://YOUR_BACKEND_DOMAIN.onrender.com/api/v1/:splat"
+#   status = 200
+#   force = true
+
+# SPA fallback so refreshing any route (/app, /app/inventory, /login, /features, etc.) returns index.html
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Security headers for all pages
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    X-XSS-Protection = "1; mode=block"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(), geolocation=()"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
+
+# Prevent stale SPA shell caching
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+# Long-term immutable caching for content-hashed Vite assets
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Prevent search engines from indexing auth/app routes via HTTP header as well
+[[headers]]
+  for = "/app/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/login"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/register"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/onboarding"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"

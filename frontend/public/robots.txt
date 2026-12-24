@@ -1,0 +1,21 @@
+# INVENTRA AI — Search Engine Crawl Rules
+# Public marketing pages are indexable; private/authenticated application routes are disallowed.
+# Replace https://inventraai.com below with your actual deployed public HTTPS domain.
+
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /features
+Allow: /how-it-works
+Allow: /contact
+
+Disallow: /app
+Disallow: /app/
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /onboarding
+Disallow: /api/
+
+Sitemap: https://resplendent-granita-5767b5.netlify.app/sitemap.xml
