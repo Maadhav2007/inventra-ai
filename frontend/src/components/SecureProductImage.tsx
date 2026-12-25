@@ -9,12 +9,15 @@ export function SecureProductImage({
   productId,
   name,
   hasImage,
+  size = 'sm',
 }: {
   productId: number
   name: string
   hasImage: boolean
+  size?: 'sm' | 'lg'
 }) {
   const [src, setSrc] = useState<string | null>(null)
+  const dims = size === 'lg' ? 'w-14 h-14 text-sm' : 'w-9 h-9 text-xs'
 
   useEffect(() => {
     if (!hasImage) {
@@ -41,10 +44,10 @@ export function SecureProductImage({
 
   if (!src) {
     return (
-      <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center text-xs font-semibold shrink-0">
-        {name.slice(0, 2).toUpperCase()}
+      <div className={`${dims} rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center font-semibold shrink-0`}>
+        {(name || 'PR').slice(0, 2).toUpperCase()}
       </div>
     )
   }
-  return <img src={src} alt={name} className="w-9 h-9 rounded-lg object-cover border shrink-0" />
+  return <img src={src} alt={name} className={`${dims} rounded-lg object-cover border shrink-0`} />
 }

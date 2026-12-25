@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Package,
   Warehouse,
+  Building,
   ShoppingCart,
   Truck,
   ClipboardList,
@@ -45,6 +46,7 @@ const NAV_GROUPS = [
     items: [
       { to: '/app/products', label: 'Products', icon: Package },
       { to: '/app/inventory', label: 'Inventory', icon: Warehouse },
+      { to: '/app/warehouses', label: 'Warehouses', icon: Building },
       { to: '/app/sales', label: 'Sales', icon: ShoppingCart },
       { to: '/app/suppliers', label: 'Suppliers', icon: Truck },
       { to: '/app/purchase-orders', label: 'Purchase Orders', icon: ClipboardList },
@@ -450,8 +452,8 @@ export function AppLayout() {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         mode="lookup"
-        title="Scan Barcode — Live Product Lookup"
-        onSelectProduct={() => navigate('/app/products')}
+        title="Scan Barcode — Live Product Identification"
+        onSelectProduct={(p) => navigate(`/app/products?search=${encodeURIComponent(p.sku)}`)}
       />
     </div>
   )

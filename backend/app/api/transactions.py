@@ -34,6 +34,7 @@ from app.schemas.common import (
     GoodsReceiptCreateRequest,
     POActionRequest,
     POCreateRequest,
+    POPaymentUpdateRequest,
     SaleCreateRequest,
     SaleReturnRequest,
 )
@@ -397,6 +398,9 @@ def _serialize_po(po: PurchaseOrder) -> dict:
         "subtotal": float(po.subtotal or 0),
         "tax_amount": float(po.tax_amount or 0),
         "total_amount": float(po.total_amount or 0),
+        "amount_paid": float(po.amount_paid or 0),
+        "balance_due": float(max(Decimal("0"), Decimal(po.total_amount or 0) - Decimal(po.amount_paid or 0))) if po.status != "cancelled" else 0.0,
+        "payment_status": po.payment_status or "unpaid",
         "notes": po.notes,
         "approved_at": po.approved_at.isoformat() if po.approved_at else None,
         "created_at": po.created_at.isoformat() if po.created_at else None,
@@ -745,3 +749,44 @@ async def receive_goods(
     evaluate_expiry_alerts(db, ctx.org_id)
     await ws_manager.broadcast_org(ctx.org_id, "inventory_updated", {"po_id": po.id, "grn_id": grn.id})
     return {"receipt_number": grn.receipt_number, "po_status": po.status, "grn_id": grn.id}
+
+
+@router.patch("/purchase-orders/{po_id}/payment")
+async def update_po_payment(
+    po_id: int,
+    payload: POPaymentUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    ctx: AuthContext = Depends(require_roles(ROLE_SUPER_ADMIN, ROLE_INVENTORY_MANAGER)),
+):
+    po = db.query(PurchaseOrder).filter(PurchaseOrder.id == po_id, PurchaseOrder.organization_id == ctx.org_id).first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found.")
+    total = Decimal(po.total_amount or 0)
+    paid = Decimal(payload.amount_paid)
+    if paid > total:
+        raise HTTPException(status_code=400, detail=f"Paid amount ({float(paid)}) cannot exceed PO total ({float(total)}).")
+    po.amount_paid = paid
+    po.payment_status = "paid" if paid >= total and total > 0 else "partial" if paid > 0 else "unpaid"
+    if payload.notes:
+        po.notes = (po.notes + "\n" if po.notes else "") + payload.notes.strip()
+    log_audit(
+        db,
+        organization_id=ctx.org_id,
+        user_id=ctx.user_id,
+        action="po_payment_updated",
+        entity_type="purchase_order",
+        entity_id=po.id,
+        details={"po_number": po.po_number, "amount_paid": str(paid), "payment_status": po.payment_status},
+        request=request,
+    )
+    db.commit()
+    await ws_manager.broadcast_org(ctx.org_id, "supplier_updated", {"supplier_id": po.supplier_id, "po_id": po.id})
+    return {
+        "po_id": po.id,
+        "po_number": po.po_number,
+        "total_amount": float(total),
+        "amount_paid": float(paid),
+        "balance_due": float(total - paid),
+        "payment_status": po.payment_status,
+    }

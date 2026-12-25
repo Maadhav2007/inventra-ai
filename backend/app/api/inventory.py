@@ -25,8 +25,13 @@ from app.models.entities import (
     Warehouse,
     WarehouseInventory,
 )
-from app.schemas.common import BatchCreateRequest, StockAdjustmentRequest, StockReconcileRequest
-from app.services.inventory_service import apply_stock_movement
+from app.schemas.common import (
+    BatchCreateRequest,
+    StockAdjustmentRequest,
+    StockReconcileRequest,
+    WarehouseTransferRequest,
+)
+from app.services.inventory_service import apply_stock_movement, get_or_create_warehouse_inventory
 from app.services.notifications import evaluate_expiry_alerts
 
 router = APIRouter(tags=["Inventory & Expiry"])
@@ -36,7 +41,8 @@ router = APIRouter(tags=["Inventory & Expiry"])
 def list_inventory(
     search: Optional[str] = Query(default=None),
     stock_filter: Optional[str] = Query(default=None),
-    category_id: Optional[int] = Query(default=None),
+    category_id: Optional[str] = Query(default=None),
+    warehouse_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
     ctx: AuthContext = Depends(get_auth_context),
 ):
@@ -51,11 +57,53 @@ def list_inventory(
     )
     if search:
         s = f"%{search.strip()}%"
-        q = q.filter(or_(Product.name.ilike(s), Product.sku.ilike(s)))
-    if category_id:
-        q = q.filter(Product.category_id == category_id)
+        q = q.filter(
+            or_(
+                Product.name.ilike(s),
+                Product.sku.ilike(s),
+                Product.barcode.ilike(s),
+                Product.brand.ilike(s),
+            )
+        )
+    if category_id is not None and category_id != "":
+        if category_id.lower() == "uncategorized":
+            q = q.filter(Product.category_id.is_(None))
+        else:
+            try:
+                q = q.filter(Product.category_id == int(category_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid category_id filter.")
+    if warehouse_id:
+        q = q.join(WarehouseInventory, WarehouseInventory.product_id == Product.id).filter(
+            WarehouseInventory.organization_id == ctx.org_id,
+            WarehouseInventory.warehouse_id == warehouse_id,
+            WarehouseInventory.quantity > 0,
+        )
 
     products = q.order_by(Product.name.asc()).all()
+    pids = [p.id for p in products]
+    wh_map: dict[int, list[dict]] = {}
+    if pids:
+        wi_rows = (
+            db.query(WarehouseInventory)
+            .options(joinedload(WarehouseInventory.warehouse))
+            .filter(
+                WarehouseInventory.organization_id == ctx.org_id,
+                WarehouseInventory.product_id.in_(pids),
+            )
+            .all()
+        )
+        for wr in wi_rows:
+            if not wr.warehouse:
+                continue
+            wh_map.setdefault(wr.product_id, []).append(
+                {
+                    "warehouse_id": wr.warehouse_id,
+                    "warehouse_name": wr.warehouse.name,
+                    "warehouse_code": wr.warehouse.code,
+                    "quantity": float(wr.quantity or 0),
+                }
+            )
     items = []
     for p in products:
         inv = p.inventory
@@ -76,8 +124,12 @@ def list_inventory(
             {
                 "product_id": p.id,
                 "sku": p.sku,
+                "barcode": p.barcode,
+                "brand": p.brand,
                 "name": p.name,
+                "category_id": p.category_id,
                 "category_name": p.category.name if p.category else None,
+                "supplier_name": p.default_supplier.name if p.default_supplier else None,
                 "unit": p.unit,
                 "purchase_price": float(p.purchase_price or 0),
                 "current_stock": current,
@@ -88,11 +140,117 @@ def list_inventory(
                 "min_stock_level": float(p.min_stock_level or 0),
                 "reorder_threshold": float(p.reorder_threshold or 0),
                 "stock_value": round(current * float(p.purchase_price or 0), 2),
+                "warehouse_locations": wh_map.get(p.id, []),
                 "status": status_label,
                 "updated_at": inv.updated_at.isoformat() if (inv and inv.updated_at) else None,
             }
         )
     return items
+
+
+@router.post("/inventory/transfer")
+async def transfer_stock_between_warehouses(
+    payload: WarehouseTransferRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    ctx: AuthContext = Depends(require_roles(ROLE_SUPER_ADMIN, ROLE_INVENTORY_MANAGER)),
+):
+    if payload.from_warehouse_id == payload.to_warehouse_id:
+        raise HTTPException(status_code=400, detail="Source and destination warehouses must be different.")
+    product = (
+        db.query(Product)
+        .filter(Product.id == payload.product_id, Product.organization_id == ctx.org_id)
+        .first()
+    )
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    from_wh = (
+        db.query(Warehouse)
+        .filter(Warehouse.id == payload.from_warehouse_id, Warehouse.organization_id == ctx.org_id)
+        .first()
+    )
+    to_wh = (
+        db.query(Warehouse)
+        .filter(Warehouse.id == payload.to_warehouse_id, Warehouse.organization_id == ctx.org_id)
+        .first()
+    )
+    if not from_wh or not to_wh:
+        raise HTTPException(status_code=404, detail="Source or destination warehouse not found.")
+
+    qty = Decimal(payload.quantity)
+    src_wi = get_or_create_warehouse_inventory(db, ctx.org_id, from_wh.id, product.id)
+    src_prev = Decimal(src_wi.quantity or 0)
+    if src_prev < qty:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient stock in '{from_wh.name}'. Available: {float(src_prev)}, requested: {float(qty)}.",
+        )
+    dst_wi = get_or_create_warehouse_inventory(db, ctx.org_id, to_wh.id, product.id)
+    dst_prev = Decimal(dst_wi.quantity or 0)
+
+    src_wi.quantity = src_prev - qty
+    dst_wi.quantity = dst_prev + qty
+
+    db.add(
+        InventoryMovement(
+            organization_id=ctx.org_id,
+            product_id=product.id,
+            warehouse_id=from_wh.id,
+            movement_type="transfer_out",
+            previous_quantity=src_prev,
+            new_quantity=src_wi.quantity,
+            quantity_changed=-qty,
+            reference_type="warehouse_transfer",
+            reference_id=to_wh.id,
+            reason=f"Transfer to {to_wh.name}: {payload.reason}",
+            user_id=ctx.user_id,
+        )
+    )
+    db.add(
+        InventoryMovement(
+            organization_id=ctx.org_id,
+            product_id=product.id,
+            warehouse_id=to_wh.id,
+            movement_type="transfer_in",
+            previous_quantity=dst_prev,
+            new_quantity=dst_wi.quantity,
+            quantity_changed=qty,
+            reference_type="warehouse_transfer",
+            reference_id=from_wh.id,
+            reason=f"Transfer from {from_wh.name}: {payload.reason}",
+            user_id=ctx.user_id,
+        )
+    )
+    log_audit(
+        db,
+        organization_id=ctx.org_id,
+        user_id=ctx.user_id,
+        action="warehouse_transfer",
+        entity_type="warehouse_inventory",
+        entity_id=product.id,
+        details={
+            "product_id": product.id,
+            "from_warehouse": from_wh.code,
+            "to_warehouse": to_wh.code,
+            "quantity": str(qty),
+        },
+        request=request,
+    )
+    db.commit()
+    await ws_manager.broadcast_org(
+        ctx.org_id,
+        "inventory_updated",
+        {"product_id": product.id, "from_warehouse_id": from_wh.id, "to_warehouse_id": to_wh.id},
+    )
+    return {
+        "status": "transferred",
+        "product_id": product.id,
+        "from_warehouse": from_wh.name,
+        "to_warehouse": to_wh.name,
+        "quantity": float(qty),
+        "from_new_quantity": float(src_wi.quantity),
+        "to_new_quantity": float(dst_wi.quantity),
+    }
 
 
 @router.get("/inventory/warehouses")

@@ -9,6 +9,7 @@ import { OnboardingPage } from './pages/OnboardingPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ProductsPage } from './pages/ProductsPage'
 import { InventoryPage } from './pages/InventoryPage'
+import { WarehousesPage } from './pages/WarehousesPage'
 import { SalesPage } from './pages/SalesPage'
 import { SuppliersPage } from './pages/SuppliersPage'
 import { PurchaseOrdersPage } from './pages/PurchaseOrdersPage'
@@ -98,6 +99,7 @@ export default function App() {
             <Route index element={<DashboardPage />} />
             <Route path="products" element={<ProductsPage />} />
             <Route path="inventory" element={<InventoryPage />} />
+            <Route path="warehouses" element={<WarehousesPage />} />
             <Route path="sales" element={<SalesPage />} />
             <Route path="suppliers" element={<SuppliersPage />} />
             <Route path="purchase-orders" element={<PurchaseOrdersPage />} />

@@ -135,6 +135,7 @@ class CategoryOut(ORMBase):
     id: int
     name: str
     description: Optional[str] = None
+    product_count: int = 0
     created_at: datetime
 
 
@@ -142,13 +143,32 @@ class CategoryOut(ORMBase):
 class WarehouseCreate(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     code: str = Field(min_length=1, max_length=40)
+    warehouse_type: str = Field(default="Main Warehouse", min_length=1, max_length=80)
+    manager_name: Optional[str] = Field(default=None, max_length=150)
+    contact_number: Optional[str] = Field(default=None, max_length=60)
+    email: Optional[EmailStr] = None
     address: Optional[str] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    pin_code: Optional[str] = Field(default=None, max_length=20)
+    storage_capacity: Decimal = Field(default=Decimal("0"), ge=0)
+    status: str = Field(default="active", pattern="^(active|inactive|maintenance)$")
     is_default: bool = False
 
 
 class WarehouseUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=150)
+    code: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    warehouse_type: Optional[str] = Field(default=None, max_length=80)
+    manager_name: Optional[str] = Field(default=None, max_length=150)
+    contact_number: Optional[str] = Field(default=None, max_length=60)
+    email: Optional[EmailStr] = None
     address: Optional[str] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    pin_code: Optional[str] = Field(default=None, max_length=20)
+    storage_capacity: Optional[Decimal] = Field(default=None, ge=0)
+    status: Optional[str] = Field(default=None, pattern="^(active|inactive|maintenance)$")
     is_default: Optional[bool] = None
     is_active: Optional[bool] = None
 
@@ -157,34 +177,84 @@ class WarehouseOut(ORMBase):
     id: int
     name: str
     code: str
+    warehouse_type: str = "Main Warehouse"
+    manager_name: Optional[str] = None
+    contact_number: Optional[str] = None
+    email: Optional[str] = None
     address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    pin_code: Optional[str] = None
+    storage_capacity: float = 0.0
+    current_stock_units: float = 0.0
+    available_capacity: Optional[float] = None
+    utilization_pct: Optional[float] = None
+    product_count: int = 0
+    stock_value: float = 0.0
+    status: str = "active"
     is_default: bool
     is_active: bool
     created_at: datetime
 
 
+class WarehouseTransferRequest(BaseModel):
+    product_id: int
+    from_warehouse_id: int
+    to_warehouse_id: int
+    quantity: Decimal = Field(gt=0)
+    reason: str = Field(default="Inter-warehouse stock transfer", min_length=2, max_length=500)
+
+
+class WarehouseAssignProductRequest(BaseModel):
+    product_id: int
+    quantity: Decimal = Field(default=Decimal("0"), ge=0)
+    add_to_global_stock: bool = True
+    reason: str = Field(default="Assigned product to warehouse", max_length=500)
+
+
 # --- Suppliers ---
 class SupplierCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    business_name: Optional[str] = Field(default=None, max_length=200)
     code: Optional[str] = Field(default=None, max_length=60)
     contact_name: Optional[str] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
+    gst_number: Optional[str] = Field(default=None, max_length=50)
     address: Optional[str] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    pin_code: Optional[str] = Field(default=None, max_length=20)
+    country: Optional[str] = Field(default=None, max_length=100)
+    supplier_category: Optional[str] = Field(default=None, max_length=120)
     lead_time_days: int = Field(default=7, ge=1, le=365)
     payment_terms: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class SupplierUpdate(BaseModel):
     name: Optional[str] = None
+    business_name: Optional[str] = Field(default=None, max_length=200)
     code: Optional[str] = None
     contact_name: Optional[str] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
+    gst_number: Optional[str] = Field(default=None, max_length=50)
     address: Optional[str] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    state: Optional[str] = Field(default=None, max_length=100)
+    pin_code: Optional[str] = Field(default=None, max_length=20)
+    country: Optional[str] = Field(default=None, max_length=100)
+    supplier_category: Optional[str] = Field(default=None, max_length=120)
     lead_time_days: Optional[int] = Field(default=None, ge=1, le=365)
     payment_terms: Optional[str] = None
+    notes: Optional[str] = None
     is_active: Optional[bool] = None
+
+
+class POPaymentUpdateRequest(BaseModel):
+    amount_paid: Decimal = Field(ge=0)
+    notes: Optional[str] = None
 
 
 class SupplierProductLink(BaseModel):
@@ -201,6 +271,7 @@ class ProductCreate(BaseModel):
     sku: Optional[str] = Field(default=None, max_length=80)
     barcode: Optional[str] = Field(default=None, max_length=100)
     name: str = Field(min_length=1, max_length=220)
+    brand: Optional[str] = Field(default=None, max_length=120)
     description: Optional[str] = None
     category_id: Optional[int] = None
     default_supplier_id: Optional[int] = None
@@ -219,6 +290,7 @@ class ProductUpdate(BaseModel):
     sku: Optional[str] = None
     barcode: Optional[str] = None
     name: Optional[str] = None
+    brand: Optional[str] = Field(default=None, max_length=120)
     description: Optional[str] = None
     category_id: Optional[int] = None
     default_supplier_id: Optional[int] = None

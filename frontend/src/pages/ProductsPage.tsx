@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
-import { Plus, Search, Pencil, Trash2, Tag, Upload, ScanBarcode } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { Plus, Search, Pencil, Trash2, Tag, Upload, ScanBarcode, Warehouse } from 'lucide-react'
 import { api, formatMoney, formatNumber, getApiError } from '../services/api'
 import { useAuth } from '../contexts/AuthContext'
 import { AlertBanner, EmptyState, LoadingState, Modal, PageHeader, StatusBadge } from '../components/UI'
@@ -11,6 +12,7 @@ const emptyForm = {
   sku: '',
   barcode: '',
   name: '',
+  brand: '',
   description: '',
   category_id: '',
   default_supplier_id: '',
@@ -27,13 +29,18 @@ const emptyForm = {
 
 export function ProductsPage() {
   const { canManageInventory, currency } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+
   const [products, setProducts] = useState<any[]>([])
+  const [totalProducts, setTotalProducts] = useState(0)
   const [categories, setCategories] = useState<any[]>([])
   const [suppliers, setSuppliers] = useState<any[]>([])
   const [warehouses, setWarehouses] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
-  const [search, setSearch] = useState('')
+  const [filtering, setFiltering] = useState(false)
+  const [search, setSearch] = useState(searchParams.get('search') || '')
   const [categoryFilter, setCategoryFilter] = useState('')
+  const [warehouseFilter, setWarehouseFilter] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
@@ -48,46 +55,98 @@ export function ProductsPage() {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [scannerMode, setScannerMode] = useState<'lookup' | 'capture'>('lookup')
 
+  // Handle deep-link from global barcode scanner (?addBarcode=<code> or ?search=<sku>)
+  useEffect(() => {
+    const addBarcode = searchParams.get('addBarcode')
+    const qSearch = searchParams.get('search')
+    if (addBarcode && canManageInventory) {
+      setEditing(null)
+      setForm({ ...emptyForm, barcode: addBarcode })
+      setModalOpen(true)
+      const next = new URLSearchParams(searchParams)
+      next.delete('addBarcode')
+      setSearchParams(next, { replace: true })
+    } else if (qSearch !== null) {
+      setSearch(qSearch)
+      setCategoryFilter('')
+      const next = new URLSearchParams(searchParams)
+      next.delete('search')
+      setSearchParams(next, { replace: true })
+    }
+  }, [searchParams, setSearchParams, canManageInventory])
+
   useExternalBarcodeScanner({
     enabled: !modalOpen && !catModalOpen && !scannerOpen,
     onScan: async (code) => {
       setError('')
       try {
         const { data } = await api.get(`/products/lookup/${encodeURIComponent(code)}`)
+        setCategoryFilter('')
+        setWarehouseFilter('')
         setSearch(data.sku)
-        setSuccess(`Scanned "${data.name}" (${data.barcode || data.sku}) — Available: ${formatNumber(data.available_stock)} ${data.unit}.`)
+        setSuccess(
+          `Identified "${data.name}" (${data.barcode || data.sku}) — Available: ${formatNumber(data.available_stock)} ${data.unit}.`
+        )
       } catch (err) {
         setError(getApiError(err))
       }
     },
   })
 
-  const loadData = useCallback(async () => {
+  const loadMeta = useCallback(async () => {
     try {
-      const [pRes, cRes, sRes, wRes] = await Promise.all([
-        api.get('/products', { params: { search: search || undefined, category_id: categoryFilter || undefined } }),
+      const [cRes, sRes, wRes] = await Promise.all([
         api.get('/categories'),
         api.get('/suppliers'),
         api.get('/warehouses'),
       ])
-      setProducts(pRes.data.items || [])
       setCategories(cRes.data || [])
       setSuppliers(sRes.data || [])
       setWarehouses(wRes.data || [])
     } catch (err) {
       setError(getApiError(err))
+    }
+  }, [])
+
+  const loadProducts = useCallback(async () => {
+    setFiltering(true)
+    try {
+      const params: Record<string, any> = {}
+      if (search.trim()) params.search = search.trim()
+      if (categoryFilter) params.category_id = categoryFilter
+      if (warehouseFilter) params.warehouse_id = Number(warehouseFilter)
+      const { data } = await api.get('/products', { params })
+      setProducts(data.items || [])
+      setTotalProducts(Number(data.total ?? (data.items?.length || 0)))
+    } catch (err) {
+      setError(getApiError(err))
     } finally {
       setLoading(false)
+      setFiltering(false)
     }
-  }, [search, categoryFilter])
+  }, [search, categoryFilter, warehouseFilter])
 
   useEffect(() => {
-    loadData()
-  }, [loadData])
+    loadMeta()
+  }, [loadMeta])
 
-  const openCreate = () => {
+  useEffect(() => {
+    loadProducts()
+  }, [loadProducts])
+
+  // Real-time refresh across browser tabs/users on WebSocket events
+  useEffect(() => {
+    const onLive = () => {
+      loadMeta()
+      loadProducts()
+    }
+    window.addEventListener('sw:live', onLive)
+    return () => window.removeEventListener('sw:live', onLive)
+  }, [loadMeta, loadProducts])
+
+  const openCreate = (prefillBarcode = '') => {
     setEditing(null)
-    setForm(emptyForm)
+    setForm({ ...emptyForm, barcode: prefillBarcode })
     setModalOpen(true)
   }
 
@@ -97,6 +156,7 @@ export function ProductsPage() {
       sku: p.sku || '',
       barcode: p.barcode || '',
       name: p.name || '',
+      brand: p.brand || '',
       description: p.description || '',
       category_id: p.category_id ? String(p.category_id) : '',
       default_supplier_id: p.default_supplier_id ? String(p.default_supplier_id) : '',
@@ -121,6 +181,7 @@ export function ProductsPage() {
       sku: form.sku || undefined,
       barcode: form.barcode || undefined,
       name: form.name,
+      brand: form.brand || null,
       description: form.description || undefined,
       category_id: form.category_id ? Number(form.category_id) : null,
       default_supplier_id: form.default_supplier_id ? Number(form.default_supplier_id) : null,
@@ -143,7 +204,7 @@ export function ProductsPage() {
         setSuccess(`Created product "${form.name}".`)
       }
       setModalOpen(false)
-      loadData()
+      await Promise.all([loadMeta(), loadProducts()])
     } catch (err) {
       setError(getApiError(err))
     }
@@ -155,7 +216,7 @@ export function ProductsPage() {
     try {
       const { data } = await api.delete(`/products/${p.id}`)
       setSuccess(data.message)
-      loadData()
+      await Promise.all([loadMeta(), loadProducts()])
     } catch (err) {
       setError(getApiError(err))
     }
@@ -167,7 +228,7 @@ export function ProductsPage() {
     try {
       await api.post(`/products/${productId}/image`, fd)
       setSuccess('Product image uploaded.')
-      loadData()
+      loadProducts()
     } catch (err) {
       setError(getApiError(err))
     }
@@ -175,23 +236,29 @@ export function ProductsPage() {
 
   const createCategory = async (e: React.FormEvent) => {
     e.preventDefault()
+    setError('')
     try {
-      await api.post('/categories', { name: catName, description: catDesc || undefined })
+      const { data } = await api.post('/categories', { name: catName, description: catDesc || undefined })
       setCatName('')
       setCatDesc('')
       setCatModalOpen(false)
-      setSuccess('Category created.')
-      loadData()
+      setSuccess(`Category "${data.name}" created.`)
+      await loadMeta()
     } catch (err) {
       setError(getApiError(err))
     }
   }
 
+  const activeCategoryName =
+    categoryFilter === 'uncategorized'
+      ? 'Uncategorized'
+      : categories.find((c) => String(c.id) === categoryFilter)?.name || ''
+
   return (
     <div>
       <PageHeader
         title="Products"
-        subtitle="Manage your live product catalogue, SKUs, pricing, thresholds, and categories."
+        subtitle="Manage your live product catalogue, SKUs, barcodes, brands, pricing, and category-wise filtering."
         actions={
           <>
             <button
@@ -208,7 +275,7 @@ export function ProductsPage() {
                 <button onClick={() => setCatModalOpen(true)} className="btn-secondary">
                   <Tag className="w-4 h-4" /> New Category
                 </button>
-                <button onClick={openCreate} className="btn-primary">
+                <button onClick={() => openCreate()} className="btn-primary">
                   <Plus className="w-4 h-4" /> Add Product
                 </button>
               </>
@@ -220,28 +287,82 @@ export function ProductsPage() {
       <AlertBanner type="error" message={error} onClose={() => setError('')} />
       <AlertBanner type="success" message={success} onClose={() => setSuccess('')} />
 
-      <div className="card p-4 mb-5 flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            className="input pl-9"
-            placeholder="Search by name, SKU, or barcode..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      {/* Search + Category + Warehouse Filters */}
+      <div className="card p-4 mb-4 space-y-3">
+        <div className="flex flex-col md:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              className="input pl-9"
+              placeholder="Search by name, brand, SKU, or barcode..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select
+            aria-label="Filter by category"
+            className="input md:w-56"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+          >
+            <option value="">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.name} ({c.product_count ?? 0})
+              </option>
+            ))}
+            <option value="uncategorized">Uncategorized</option>
+          </select>
+          {warehouses.length > 0 && (
+            <select
+              aria-label="Filter by warehouse"
+              className="input md:w-52"
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+            >
+              <option value="">All Warehouses</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={String(w.id)}>
+                  {w.name} ({w.code})
+                </option>
+              ))}
+            </select>
+          )}
         </div>
-        <select
-          className="input sm:w-56"
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-        >
-          <option value="">All Categories</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+
+        {/* Dynamic Category Quick Filter Pills (100% database-driven) */}
+        {categories.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap pt-1">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('')}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors border ${
+                categoryFilter === ''
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Categories
+            </button>
+            {categories.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setCategoryFilter(String(c.id))}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors border ${
+                  categoryFilter === String(c.id)
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {c.name} <span className="opacity-75">({c.product_count ?? 0})</span>
+              </button>
+            ))}
+            <span className="ml-auto text-xs text-slate-500">
+              {filtering ? 'Updating...' : `Showing ${totalProducts} product${totalProducts === 1 ? '' : 's'}`}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="card overflow-hidden">
@@ -249,13 +370,36 @@ export function ProductsPage() {
           <LoadingState />
         ) : products.length === 0 ? (
           <EmptyState
-            title="No products in database"
-            description="Add your first product manually or import a sales dataset to begin tracking live inventory."
+            title={
+              activeCategoryName
+                ? `No products in "${activeCategoryName}"`
+                : search
+                ? `No products match "${search}"`
+                : 'No products in database'
+            }
+            description={
+              activeCategoryName || search || warehouseFilter
+                ? 'Try clearing your filter or add a product assigned to this category.'
+                : 'Add your first product manually or scan a barcode to register live inventory.'
+            }
             action={
-              canManageInventory && (
-                <button onClick={openCreate} className="btn-primary">
-                  <Plus className="w-4 h-4" /> Add First Product
+              activeCategoryName || search || warehouseFilter ? (
+                <button
+                  onClick={() => {
+                    setCategoryFilter('')
+                    setWarehouseFilter('')
+                    setSearch('')
+                  }}
+                  className="btn-secondary"
+                >
+                  Clear Filters
                 </button>
+              ) : (
+                canManageInventory && (
+                  <button onClick={() => openCreate()} className="btn-primary">
+                    <Plus className="w-4 h-4" /> Add First Product
+                  </button>
+                )
               )
             }
           />
@@ -267,6 +411,7 @@ export function ProductsPage() {
                   <th className="px-4 py-3">Product</th>
                   <th className="px-4 py-3">SKU / Barcode</th>
                   <th className="px-4 py-3">Category</th>
+                  <th className="px-4 py-3">Warehouse</th>
                   <th className="px-4 py-3 text-right">Purchase</th>
                   <th className="px-4 py-3 text-right">Selling</th>
                   <th className="px-4 py-3 text-right">Stock</th>
@@ -287,7 +432,9 @@ export function ProductsPage() {
                               <span className="ml-2 badge bg-amber-50 text-amber-700 border border-amber-200">Demo</span>
                             )}
                           </div>
-                          {p.supplier_name && <div className="text-xs text-slate-500">{p.supplier_name}</div>}
+                          <div className="text-xs text-slate-500">
+                            {[p.brand, p.supplier_name].filter(Boolean).join(' · ') || '—'}
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -295,7 +442,17 @@ export function ProductsPage() {
                       <div>{p.sku}</div>
                       {p.barcode && <div className="text-slate-400">{p.barcode}</div>}
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{p.category_name || '—'}</td>
+                    <td className="px-4 py-3 text-slate-600">{p.category_name || 'Uncategorized'}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {p.primary_warehouse ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5">
+                          <Warehouse className="w-3 h-3 text-slate-500" />
+                          {p.primary_warehouse}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right text-slate-700">{formatMoney(p.purchase_price, currency)}</td>
                     <td className="px-4 py-3 text-right font-medium text-slate-900">{formatMoney(p.selling_price, currency)}</td>
                     <td className="px-4 py-3 text-right">
@@ -342,14 +499,19 @@ export function ProductsPage() {
               <input required className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
             <div>
+              <label className="label">Brand</label>
+              <input className="input" placeholder="e.g. Samsung, Nike, Nestlé" value={form.brand} onChange={(e) => setForm({ ...form, brand: e.target.value })} />
+            </div>
+            <div>
               <label className="label">SKU (leave blank to auto-generate)</label>
               <input className="input font-mono" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="label">Barcode</label>
               <div className="flex gap-2">
                 <input
                   className="input font-mono flex-1"
+                  placeholder="EAN-13, UPC-A, Code 128, QR..."
                   value={form.barcode}
                   onChange={(e) => setForm({ ...form, barcode: e.target.value })}
                 />
@@ -362,14 +524,14 @@ export function ProductsPage() {
                   className="btn-secondary px-3 shrink-0"
                   title="Scan barcode with camera or scanner"
                 >
-                  <ScanBarcode className="w-4 h-4" />
+                  <ScanBarcode className="w-4 h-4" /> Scan
                 </button>
               </div>
             </div>
             <div>
               <label className="label">Category</label>
               <select className="input" value={form.category_id} onChange={(e) => setForm({ ...form, category_id: e.target.value })}>
-                <option value="">None</option>
+                <option value="">Uncategorized</option>
                 {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
@@ -389,8 +551,8 @@ export function ProductsPage() {
               <input type="number" step="0.01" min="0" required className="input" value={form.selling_price} onChange={(e) => setForm({ ...form, selling_price: e.target.value })} />
             </div>
             <div>
-              <label className="label">Unit</label>
-              <input className="input" placeholder="pcs, kg, box" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} />
+              <label className="label">Unit of Measurement</label>
+              <input className="input" placeholder="pcs, kg, box, litre" value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} />
             </div>
             <div>
               <label className="label">Tax Rate (%)</label>
@@ -419,7 +581,11 @@ export function ProductsPage() {
                     <label className="label">Assign Opening Stock to Warehouse</label>
                     <select className="input" value={form.warehouse_id} onChange={(e) => setForm({ ...form, warehouse_id: e.target.value })}>
                       <option value="">General (no specific warehouse)</option>
-                      {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name} ({w.code})</option>)}
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.code}) — {w.warehouse_type}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 )}
@@ -441,7 +607,7 @@ export function ProductsPage() {
         <form onSubmit={createCategory} className="space-y-4">
           <div>
             <label className="label">Category Name *</label>
-            <input required className="input" value={catName} onChange={(e) => setCatName(e.target.value)} />
+            <input required className="input" placeholder="e.g. Electronics, Groceries, Clothing" value={catName} onChange={(e) => setCatName(e.target.value)} />
           </div>
           <div>
             <label className="label">Description</label>
@@ -458,15 +624,18 @@ export function ProductsPage() {
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         mode={scannerMode}
-        title={scannerMode === 'capture' ? 'Scan Product Barcode' : 'Scan Barcode — Product Lookup'}
+        title={scannerMode === 'capture' ? 'Scan Product Barcode' : 'Scan Barcode — Product Identification'}
         onCodeCaptured={(code) => {
           setForm((prev) => ({ ...prev, barcode: code }))
           setSuccess(`Barcode "${code}" captured.`)
         }}
         onSelectProduct={(p) => {
+          setCategoryFilter('')
+          setWarehouseFilter('')
           setSearch(p.sku)
           setScannerOpen(false)
         }}
+        onAddNewWithBarcode={(code) => openCreate(code)}
       />
     </div>
   )
