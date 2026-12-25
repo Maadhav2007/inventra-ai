@@ -5,10 +5,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import settings
 
 from app.core.deps import (
     ROLE_INVENTORY_MANAGER,
@@ -73,17 +76,17 @@ def _clean_barcode_input(raw: str) -> str:
 
 
 def _barcode_candidates(cleaned: str) -> list[str]:
-    """Generate exact + leading-zero UPC-A <-> EAN-13 barcode variants."""
+    """Generate exact + hyphen/space-stripped + leading-zero UPC-A <-> EAN-13 barcode variants."""
+    compact = re.sub(r"[\s\-]", "", cleaned)
     candidates = [cleaned]
-    if cleaned.isdigit():
-        if len(cleaned) == 12:
-            candidates.append("0" + cleaned)  # UPC-A scanned as EAN-13
-        elif len(cleaned) == 13 and cleaned.startswith("0"):
-            candidates.append(cleaned[1:])  # EAN-13 with leading 0 stored as UPC-A
-        stripped = cleaned.lstrip("0")
-        if stripped and stripped not in candidates:
-            candidates.append(stripped)
-    return list(dict.fromkeys(candidates))
+    if compact and compact != cleaned:
+        candidates.append(compact)
+    if compact.isdigit():
+        if len(compact) == 12:
+            candidates.append("0" + compact)  # UPC-A scanned as EAN-13
+        elif len(compact) == 13 and compact.startswith("0"):
+            candidates.append(compact[1:])  # EAN-13 with leading 0 stored as UPC-A
+    return list(dict.fromkeys([c for c in candidates if c]))
 
 
 def _load_warehouse_map(db: Session, org_id: int, product_ids: list[int]) -> dict[int, list[dict]]:
@@ -219,7 +222,9 @@ def _serialize_supplier(db: Session, sup: Supplier) -> dict:
     org_id = sup.organization_id
     pos = (
         db.query(PurchaseOrder)
+        .options(joinedload(PurchaseOrder.warehouse))
         .filter(PurchaseOrder.organization_id == org_id, PurchaseOrder.supplier_id == sup.id)
+        .order_by(PurchaseOrder.created_at.desc())
         .all()
     )
     active_pos = [p for p in pos if p.status != "cancelled"]
@@ -228,22 +233,50 @@ def _serialize_supplier(db: Session, sup: Supplier) -> dict:
     total_spend = sum(float(p.total_amount or 0) for p in active_pos)
     total_paid = sum(float(p.amount_paid or 0) for p in active_pos)
     outstanding = max(0.0, round(total_spend - total_paid, 2))
-    linked_count = (
-        db.query(func.count(SupplierProduct.id))
+    last_po_date = pos[0].created_at.isoformat() if (pos and pos[0].created_at) else None
+
+    linked_rows = (
+        db.query(SupplierProduct.product_id)
         .filter(SupplierProduct.organization_id == org_id, SupplierProduct.supplier_id == sup.id)
-        .scalar()
-        or 0
+        .all()
     )
-    default_prod_count = (
-        db.query(func.count(Product.id))
+    default_rows = (
+        db.query(Product.id)
         .filter(
             Product.organization_id == org_id,
             Product.default_supplier_id == sup.id,
             Product.is_active.is_(True),
         )
-        .scalar()
-        or 0
+        .all()
     )
+    all_pids = list({r[0] for r in linked_rows} | {r[0] for r in default_rows})
+
+    wh_set: dict[int, dict] = {}
+    for p in pos:
+        if p.warehouse:
+            wh_set[p.warehouse.id] = {
+                "warehouse_id": p.warehouse.id,
+                "warehouse_name": p.warehouse.name,
+                "warehouse_code": p.warehouse.code,
+            }
+    if all_pids:
+        wi_whs = (
+            db.query(Warehouse)
+            .join(WarehouseInventory, WarehouseInventory.warehouse_id == Warehouse.id)
+            .filter(
+                WarehouseInventory.organization_id == org_id,
+                WarehouseInventory.product_id.in_(all_pids),
+                WarehouseInventory.quantity > 0,
+            )
+            .all()
+        )
+        for w in wi_whs:
+            wh_set[w.id] = {
+                "warehouse_id": w.id,
+                "warehouse_name": w.name,
+                "warehouse_code": w.code,
+            }
+
     return {
         "id": sup.id,
         "name": sup.name,
@@ -252,7 +285,12 @@ def _serialize_supplier(db: Session, sup: Supplier) -> dict:
         "contact_name": sup.contact_name,
         "email": sup.email,
         "phone": sup.phone,
+        "alternate_phone": sup.alternate_phone,
+        "website": sup.website,
         "gst_number": sup.gst_number,
+        "pan_number": sup.pan_number,
+        "business_registration": sup.business_registration,
+        "credit_limit": float(sup.credit_limit or 0),
         "address": sup.address,
         "city": sup.city,
         "state": sup.state,
@@ -262,6 +300,7 @@ def _serialize_supplier(db: Session, sup: Supplier) -> dict:
         "lead_time_days": sup.lead_time_days,
         "payment_terms": sup.payment_terms,
         "notes": sup.notes,
+        "status": sup.status or ("active" if sup.is_active else "inactive"),
         "is_active": sup.is_active,
         "is_demo": sup.is_demo,
         "po_count": int(po_count),
@@ -269,7 +308,9 @@ def _serialize_supplier(db: Session, sup: Supplier) -> dict:
         "total_spend": round(total_spend, 2),
         "total_paid": round(total_paid, 2),
         "outstanding_amount": outstanding,
-        "linked_products_count": int(max(linked_count, default_prod_count)),
+        "last_purchase_date": last_po_date,
+        "linked_products_count": len(all_pids),
+        "associated_warehouses": list(wh_set.values()),
         "created_at": sup.created_at.isoformat() if sup.created_at else None,
     }
 
@@ -693,13 +734,17 @@ def lookup_product_by_code(
 ):
     """
     Org-scoped barcode & SKU lookup for camera, USB, and Bluetooth scanners.
-    Normalizes scanner control characters and checks UPC-A <-> EAN-13 leading-zero variants.
+    Checks normalized string barcodes (preserving leading zeros), UPC-A <-> EAN-13
+    leading-zero variants, case-insensitive SKU, and supplier_sku.
     """
     cleaned = _clean_barcode_input(code)
     if not cleaned:
         raise HTTPException(status_code=400, detail="Barcode or SKU cannot be empty.")
 
     candidates = _barcode_candidates(cleaned)
+    upper_candidates = [c.upper() for c in candidates]
+    norm_col = func.replace(func.replace(func.trim(Product.barcode), " ", ""), "-", "")
+
     p = (
         db.query(Product)
         .options(
@@ -712,18 +757,130 @@ def lookup_product_by_code(
             Product.is_active.is_(True),
             or_(
                 Product.barcode.in_(candidates),
-                func.upper(Product.sku).in_([c.upper() for c in candidates]),
+                norm_col.in_(candidates),
+                func.upper(func.trim(Product.sku)).in_(upper_candidates),
             ),
         )
         .first()
     )
+
+    # Secondary check: supplier-specific barcode / SKU mapped in supplier_products
     if not p:
+        sp = (
+            db.query(SupplierProduct)
+            .filter(
+                SupplierProduct.organization_id == ctx.org_id,
+                func.upper(func.trim(SupplierProduct.supplier_sku)).in_(upper_candidates),
+            )
+            .first()
+        )
+        if sp:
+            p = (
+                db.query(Product)
+                .options(
+                    joinedload(Product.category),
+                    joinedload(Product.default_supplier),
+                    joinedload(Product.inventory),
+                )
+                .filter(
+                    Product.id == sp.product_id,
+                    Product.organization_id == ctx.org_id,
+                    Product.is_active.is_(True),
+                )
+                .first()
+            )
+
+    if not p:
+        # Check whether an archived product owns this barcode so we give an honest reason
+        archived = (
+            db.query(Product)
+            .filter(
+                Product.organization_id == ctx.org_id,
+                Product.is_active.is_(False),
+                or_(Product.barcode.in_(candidates), norm_col.in_(candidates)),
+            )
+            .first()
+        )
+        if archived:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Barcode matches archived product '{archived.name}' (SKU: {archived.sku}). Restore it from Products.",
+            )
         raise HTTPException(
             status_code=404,
             detail="Product Not Found – This Barcode Is Not Registered.",
         )
     wh_map = _load_warehouse_map(db, ctx.org_id, [p.id])
     return _serialize_product(p, wh_map.get(p.id, []))
+
+
+@router.get("/products/external-lookup/{code}")
+async def external_barcode_lookup(
+    code: str,
+    _: AuthContext = Depends(get_auth_context),
+):
+    """
+    Optional external barcode lookup using the documented OpenFoodFacts public v2 API.
+    Internal database always remains primary; results are returned for manual user review only.
+    """
+    cleaned = re.sub(r"[\s\-]", "", _clean_barcode_input(code))
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Invalid barcode.")
+    if not settings.EXTERNAL_BARCODE_LOOKUP_ENABLED or not settings.EXTERNAL_BARCODE_API_URL:
+        return {
+            "found": False,
+            "status": "disabled",
+            "message": "External barcode lookup is disabled on this server.",
+        }
+    url = f"{settings.EXTERNAL_BARCODE_API_URL.rstrip('/')}/{cleaned}.json"
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            res = await client.get(
+                url,
+                headers={"User-Agent": "INVENTRA-AI/2.1 (Inventory Management Lookup)"},
+            )
+        if res.status_code == 404:
+            return {
+                "found": False,
+                "status": "not_found",
+                "source": "OpenFoodFacts",
+                "message": "No external product record found for this barcode. Please enter details manually.",
+            }
+        if res.status_code != 200:
+            return {
+                "found": False,
+                "status": "unavailable",
+                "source": "OpenFoodFacts",
+                "message": f"External barcode API returned HTTP {res.status_code}. Please register manually.",
+            }
+        body = res.json()
+        if body.get("status") != 1 or not body.get("product"):
+            return {
+                "found": False,
+                "status": "not_found",
+                "source": "OpenFoodFacts",
+                "message": "Barcode not listed in external product database. Please register manually.",
+            }
+        prod = body["product"]
+        raw_cat = prod.get("categories") or ""
+        first_cat = raw_cat.split(",")[0].strip() if raw_cat else None
+        return {
+            "found": True,
+            "status": "found",
+            "source": "OpenFoodFacts",
+            "barcode": cleaned,
+            "name": (prod.get("product_name") or prod.get("product_name_en") or "").strip() or None,
+            "brand": (prod.get("brands") or "").split(",")[0].strip() or None,
+            "category_hint": first_cat,
+            "quantity_label": (prod.get("quantity") or "").strip() or None,
+        }
+    except Exception:
+        return {
+            "found": False,
+            "status": "unavailable",
+            "source": "OpenFoodFacts",
+            "message": "Unable to reach external barcode database right now. Please register manually.",
+        }
 
 
 @router.get("/products/{product_id}")
@@ -1144,7 +1301,12 @@ async def create_supplier(
         contact_name=payload.contact_name.strip() if payload.contact_name else None,
         email=str(payload.email) if payload.email else None,
         phone=payload.phone.strip() if payload.phone else None,
+        alternate_phone=payload.alternate_phone.strip() if payload.alternate_phone else None,
+        website=payload.website.strip() if payload.website else None,
         gst_number=payload.gst_number.strip().upper() if payload.gst_number else None,
+        pan_number=payload.pan_number.strip().upper() if payload.pan_number else None,
+        business_registration=payload.business_registration.strip() if payload.business_registration else None,
+        credit_limit=payload.credit_limit,
         address=payload.address,
         city=payload.city.strip() if payload.city else None,
         state=payload.state.strip() if payload.state else None,
@@ -1154,6 +1316,8 @@ async def create_supplier(
         lead_time_days=payload.lead_time_days,
         payment_terms=payload.payment_terms.strip() if payload.payment_terms else None,
         notes=payload.notes,
+        status=payload.status,
+        is_active=(payload.status != "inactive"),
     )
     db.add(sup)
     db.flush()
@@ -1182,6 +1346,10 @@ async def update_supplier(
         data["code"] = new_code
     if "gst_number" in data and data["gst_number"]:
         data["gst_number"] = data["gst_number"].strip().upper()
+    if "pan_number" in data and data["pan_number"]:
+        data["pan_number"] = data["pan_number"].strip().upper()
+    if "status" in data and data["status"] is not None:
+        data["is_active"] = data["status"] != "inactive"
     for k, v in data.items():
         setattr(sup, k, v)
     db.commit()

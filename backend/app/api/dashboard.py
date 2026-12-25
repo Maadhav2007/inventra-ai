@@ -127,10 +127,12 @@ def dashboard_summary(
     open_anomalies = db.query(func.count(AnomalyEvent.id)).filter(AnomalyEvent.organization_id == org_id, AnomalyEvent.status == "open").scalar() or 0
     unread_notifs = db.query(func.count(Notification.id)).filter(Notification.organization_id == org_id, Notification.is_read.is_(False)).scalar() or 0
     demo_records = db.query(func.count(Product.id)).filter(Product.organization_id == org_id, Product.is_demo.is_(True)).scalar() or 0
+    uncategorized_count = sum(1 for p in products if p.category_id is None)
 
     return {
         "organization_name": ctx.organization.name,
         "total_products": total_products,
+        "uncategorized_products": uncategorized_count,
         "total_inventory_value": round(total_value, 2),
         "total_stock_units": round(total_units, 3),
         "low_stock_products": low_stock_count,
@@ -201,21 +203,95 @@ def dashboard_charts(
         pw_q = pw_q.filter(Sale.sale_date <= dt_end)
     product_sales = [{"product": r.name, "units": round(float(r.units or 0), 2), "revenue": round(float(r.revenue or 0), 2)} for r in pw_q.group_by(Product.id, Product.name).order_by(func.sum(SaleItem.line_total).desc()).limit(10).all()]
 
-    cat_sales_rows = (
-        db.query(func.coalesce(Category.name, "Uncategorized").label("category"), func.sum(SaleItem.line_total).label("revenue"), func.sum(SaleItem.quantity - SaleItem.returned_quantity).label("units"))
-        .select_from(SaleItem).join(Sale, Sale.id == SaleItem.sale_id).join(Product, Product.id == SaleItem.product_id).outerjoin(Category, Category.id == Product.category_id)
+    cat_sales_q = (
+        db.query(
+            func.coalesce(Category.name, "Uncategorized").label("category"),
+            func.sum(SaleItem.line_total).label("revenue"),
+            func.sum(SaleItem.quantity - SaleItem.returned_quantity).label("units"),
+        )
+        .select_from(SaleItem)
+        .join(Sale, Sale.id == SaleItem.sale_id)
+        .join(Product, Product.id == SaleItem.product_id)
+        .outerjoin(Category, Category.id == Product.category_id)
         .filter(Sale.organization_id == org_id, Sale.status.in_(["completed", "partially_returned"]))
-        .group_by(func.coalesce(Category.name, "Uncategorized")).all()
     )
-    category_performance = [{"category": r.category, "revenue": round(float(r.revenue or 0), 2), "units": round(float(r.units or 0), 2)} for r in cat_sales_rows]
+    if start_date:
+        cat_sales_q = cat_sales_q.filter(Sale.sale_date >= datetime.fromisoformat(start_date))
+    if end_date:
+        dt_end = datetime.fromisoformat(end_date)
+        if len(end_date) == 10:
+            dt_end = dt_end.replace(hour=23, minute=59, second=59)
+        cat_sales_q = cat_sales_q.filter(Sale.sale_date <= dt_end)
+    if category_id:
+        cat_sales_q = cat_sales_q.filter(Product.category_id == category_id)
+    if warehouse_id:
+        cat_sales_q = cat_sales_q.filter(Sale.warehouse_id == warehouse_id)
+    cat_sales_rows = cat_sales_q.group_by(func.coalesce(Category.name, "Uncategorized")).all()
+    category_performance = [
+        {"category": r.category, "revenue": round(float(r.revenue or 0), 2), "units": round(float(r.units or 0), 2)}
+        for r in cat_sales_rows
+    ]
 
-    val_rows = (
-        db.query(func.coalesce(Category.name, "Uncategorized").label("category"), func.sum(Inventory.current_stock * Product.purchase_price).label("value"), func.sum(Inventory.current_stock).label("units"))
-        .select_from(Product).join(Inventory, Inventory.product_id == Product.id).outerjoin(Category, Category.id == Product.category_id)
+    val_q = (
+        db.query(
+            func.coalesce(Category.name, "Uncategorized").label("category"),
+            func.sum(Inventory.current_stock * Product.purchase_price).label("value"),
+            func.sum(Inventory.current_stock).label("units"),
+            func.count(Product.id).label("product_count"),
+        )
+        .select_from(Product)
+        .outerjoin(Inventory, Inventory.product_id == Product.id)
+        .outerjoin(Category, Category.id == Product.category_id)
         .filter(Product.organization_id == org_id, Product.is_active.is_(True))
-        .group_by(func.coalesce(Category.name, "Uncategorized")).all()
     )
-    inventory_valuation = [{"category": r.category, "value": round(float(r.value or 0), 2), "units": round(float(r.units or 0), 2)} for r in val_rows if float(r.value or 0) > 0 or float(r.units or 0) > 0]
+    if category_id:
+        val_q = val_q.filter(Product.category_id == category_id)
+    val_rows = val_q.group_by(func.coalesce(Category.name, "Uncategorized")).all()
+    inventory_valuation = [
+        {
+            "category": r.category,
+            "value": round(float(r.value or 0), 2),
+            "units": round(float(r.units or 0), 2),
+            "product_count": int(r.product_count or 0),
+        }
+        for r in val_rows
+        if float(r.value or 0) > 0 or float(r.units or 0) > 0
+    ]
+
+    # Category-wise product distribution directly from DB (includes every created category)
+    cat_all = db.query(Category).filter(Category.organization_id == org_id).order_by(Category.name.asc()).all()
+    cat_prod_map: dict[int | None, dict] = {
+        c.id: {"category_id": c.id, "category": c.name, "product_count": 0, "units": 0.0, "value": 0.0}
+        for c in cat_all
+    }
+    active_prods = (
+        db.query(Product)
+        .options(joinedload(Product.inventory))
+        .filter(Product.organization_id == org_id, Product.is_active.is_(True))
+        .all()
+    )
+    if category_id:
+        active_prods = [p for p in active_prods if p.category_id == category_id]
+        cat_prod_map = {k: v for k, v in cat_prod_map.items() if k == category_id}
+
+    uncat_bucket = {"category_id": None, "category": "Uncategorized", "product_count": 0, "units": 0.0, "value": 0.0}
+    for p in active_prods:
+        qty = float(p.inventory.current_stock) if p.inventory else 0.0
+        val = qty * float(p.purchase_price or 0)
+        target = cat_prod_map.get(p.category_id)
+        if target is not None:
+            target["product_count"] += 1
+            target["units"] = round(target["units"] + qty, 2)
+            target["value"] = round(target["value"] + val, 2)
+        else:
+            uncat_bucket["product_count"] += 1
+            uncat_bucket["units"] = round(uncat_bucket["units"] + qty, 2)
+            uncat_bucket["value"] = round(uncat_bucket["value"] + val, 2)
+
+    category_products = list(cat_prod_map.values())
+    if uncat_bucket["product_count"] > 0:
+        category_products.append(uncat_bucket)
+    category_products.sort(key=lambda x: (-x["product_count"], x["category"]))
 
     mv_q = db.query(InventoryMovement).filter(InventoryMovement.organization_id == org_id).order_by(InventoryMovement.created_at.asc())
     if start_date:
@@ -246,6 +322,7 @@ def dashboard_charts(
         "sales_trends": sales_trends,
         "product_sales": product_sales,
         "category_performance": category_performance,
+        "category_products": category_products,
         "inventory_valuation": inventory_valuation,
         "stock_movements": stock_movements,
         "supplier_performance": supplier_performance,

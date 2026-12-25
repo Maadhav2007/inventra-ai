@@ -220,7 +220,12 @@ class SupplierCreate(BaseModel):
     contact_name: Optional[str] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
+    alternate_phone: Optional[str] = Field(default=None, max_length=60)
+    website: Optional[str] = Field(default=None, max_length=255)
     gst_number: Optional[str] = Field(default=None, max_length=50)
+    pan_number: Optional[str] = Field(default=None, max_length=30)
+    business_registration: Optional[str] = Field(default=None, max_length=120)
+    credit_limit: Decimal = Field(default=Decimal("0"), ge=0)
     address: Optional[str] = None
     city: Optional[str] = Field(default=None, max_length=100)
     state: Optional[str] = Field(default=None, max_length=100)
@@ -230,6 +235,7 @@ class SupplierCreate(BaseModel):
     lead_time_days: int = Field(default=7, ge=1, le=365)
     payment_terms: Optional[str] = None
     notes: Optional[str] = None
+    status: str = Field(default="active", pattern="^(active|inactive|blocked)$")
 
 
 class SupplierUpdate(BaseModel):
@@ -239,7 +245,12 @@ class SupplierUpdate(BaseModel):
     contact_name: Optional[str] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
+    alternate_phone: Optional[str] = Field(default=None, max_length=60)
+    website: Optional[str] = Field(default=None, max_length=255)
     gst_number: Optional[str] = Field(default=None, max_length=50)
+    pan_number: Optional[str] = Field(default=None, max_length=30)
+    business_registration: Optional[str] = Field(default=None, max_length=120)
+    credit_limit: Optional[Decimal] = Field(default=None, ge=0)
     address: Optional[str] = None
     city: Optional[str] = Field(default=None, max_length=100)
     state: Optional[str] = Field(default=None, max_length=100)
@@ -249,6 +260,7 @@ class SupplierUpdate(BaseModel):
     lead_time_days: Optional[int] = Field(default=None, ge=1, le=365)
     payment_terms: Optional[str] = None
     notes: Optional[str] = None
+    status: Optional[str] = Field(default=None, pattern="^(active|inactive|blocked)$")
     is_active: Optional[bool] = None
 
 

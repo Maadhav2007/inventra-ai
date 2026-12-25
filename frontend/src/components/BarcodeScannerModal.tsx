@@ -111,6 +111,8 @@ export function BarcodeScannerModal({
   const [lookupError, setLookupError] = useState('')
   const [notFoundCode, setNotFoundCode] = useState('')
   const [foundProduct, setFoundProduct] = useState<any | null>(null)
+  const [extLoading, setExtLoading] = useState(false)
+  const [extResult, setExtResult] = useState<any | null>(null)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -508,6 +510,7 @@ export function BarcodeScannerModal({
       setLookupError('')
       setNotFoundCode('')
       setFoundProduct(null)
+      setExtResult(null)
       setLastScanned('')
       setLastFormat('')
       lastEmitRef.current = { code: '', at: 0 }
@@ -528,9 +531,26 @@ export function BarcodeScannerModal({
     }
   }, [open, tab, stopCameraAndScanner])
 
-  const handleAddNewProduct = (code: string) => {
+  const checkExternalDatabase = async (code: string) => {
+    setExtLoading(true)
+    setExtResult(null)
+    try {
+      const { data } = await api.get(`/products/external-lookup/${encodeURIComponent(code)}`)
+      setExtResult(data)
+    } catch {
+      setExtResult({
+        found: false,
+        status: 'unavailable',
+        message: 'External barcode lookup unavailable right now. Please enter product details manually.',
+      })
+    } finally {
+      setExtLoading(false)
+    }
+  }
+
+  const handleAddNewProduct = (code: string, hint?: { name?: string | null; brand?: string | null }) => {
     stopCameraAndScanner()
-    if (onAddNewWithBarcode) {
+    if (onAddNewWithBarcode && !hint?.name && !hint?.brand) {
       onAddNewWithBarcode(code)
       onClose()
       return
@@ -541,7 +561,25 @@ export function BarcodeScannerModal({
       return
     }
     onClose()
-    navigate(`/app/products?addBarcode=${encodeURIComponent(code)}`)
+    const qs = new URLSearchParams({ addBarcode: code })
+    if (hint?.name) qs.set('addName', hint.name)
+    if (hint?.brand) qs.set('addBrand', hint.brand)
+    navigate(`/app/products?${qs.toString()}`)
+  }
+
+  const handleScanAgain = () => {
+    setLookupError('')
+    setNotFoundCode('')
+    setFoundProduct(null)
+    setExtResult(null)
+    setLastScanned('')
+    setLastFormat('')
+    lastEmitRef.current = { code: '', at: 0 }
+    if (tab === 'camera' && cameraActive && !scanning) {
+      startScanningFromVideo()
+    } else if (tab === 'external') {
+      setTimeout(() => externalInputRef.current?.focus(), 60)
+    }
   }
 
   const permBadge = () => {
@@ -787,28 +825,76 @@ export function BarcodeScannerModal({
             </div>
 
             {lookupError && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />
-                  <div>
-                    <div className="font-semibold text-sm text-amber-950">{lookupError}</div>
-                    {notFoundCode && (
-                      <div className="text-amber-800 mt-0.5">
-                        Barcode <span className="font-mono font-semibold">{notFoundCode}</span> does
-                        not match any active product in your organisation.
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 space-y-3 text-xs text-amber-900">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />
+                    <div>
+                      <div className="font-semibold text-sm text-amber-950">{lookupError}</div>
+                      {notFoundCode && (
+                        <div className="text-amber-800 mt-0.5">
+                          Barcode <span className="font-mono font-semibold">{notFoundCode}</span> does
+                          not match any active product in your organisation.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <button type="button" onClick={handleScanAgain} className="btn-secondary text-xs py-1.5 px-2.5 shrink-0">
+                    <RefreshCw className="w-3.5 h-3.5" /> Scan Again
+                  </button>
+                </div>
+
+                {notFoundCode && (
+                  <div className="flex flex-wrap gap-2">
+                    {(canManageInventory || mode === 'capture') && (
+                      <button
+                        type="button"
+                        onClick={() => handleAddNewProduct(notFoundCode)}
+                        className="btn-primary text-xs"
+                      >
+                        <Plus className="w-4 h-4" />
+                        {mode === 'capture' ? 'Use This Barcode' : 'Add New Product'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={extLoading}
+                      onClick={() => checkExternalDatabase(notFoundCode)}
+                      className="btn-secondary text-xs"
+                    >
+                      {extLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                      Optional External Lookup
+                    </button>
+                  </div>
+                )}
+
+                {extResult && (
+                  <div className={`rounded-lg border p-3 ${extResult.found ? 'bg-white border-blue-200' : 'bg-white/70 border-amber-200'}`}>
+                    {extResult.found ? (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-semibold text-blue-700">
+                          Suggestion from {extResult.source} (review before saving — internal DB not modified)
+                        </div>
+                        <div className="text-slate-800">
+                          <div><strong>Name:</strong> {extResult.name || '—'}</div>
+                          <div><strong>Brand:</strong> {extResult.brand || '—'}</div>
+                          {extResult.category_hint && <div><strong>Category hint:</strong> {extResult.category_hint}</div>}
+                          {extResult.quantity_label && <div><strong>Pack size:</strong> {extResult.quantity_label}</div>}
+                        </div>
+                        {canManageInventory && (
+                          <button
+                            type="button"
+                            onClick={() => handleAddNewProduct(notFoundCode, { name: extResult.name, brand: extResult.brand })}
+                            className="btn-primary text-xs py-1.5"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Register With These Details
+                          </button>
+                        )}
                       </div>
+                    ) : (
+                      <div className="text-slate-700">{extResult.message}</div>
                     )}
                   </div>
-                </div>
-                {notFoundCode && (canManageInventory || mode === 'capture') && (
-                  <button
-                    type="button"
-                    onClick={() => handleAddNewProduct(notFoundCode)}
-                    className="btn-primary text-xs shrink-0"
-                  >
-                    <Plus className="w-4 h-4" />
-                    {mode === 'capture' ? 'Use This Barcode' : 'Add New Product'}
-                  </button>
                 )}
               </div>
             )}

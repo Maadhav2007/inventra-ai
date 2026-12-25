@@ -55,16 +55,20 @@ export function ProductsPage() {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [scannerMode, setScannerMode] = useState<'lookup' | 'capture'>('lookup')
 
-  // Handle deep-link from global barcode scanner (?addBarcode=<code> or ?search=<sku>)
+  // Handle deep-link from global barcode scanner (?addBarcode=<code>&addName=...&addBrand=... or ?search=<sku>)
   useEffect(() => {
     const addBarcode = searchParams.get('addBarcode')
+    const addName = searchParams.get('addName') || ''
+    const addBrand = searchParams.get('addBrand') || ''
     const qSearch = searchParams.get('search')
     if (addBarcode && canManageInventory) {
       setEditing(null)
-      setForm({ ...emptyForm, barcode: addBarcode })
+      setForm({ ...emptyForm, barcode: addBarcode, name: addName, brand: addBrand })
       setModalOpen(true)
       const next = new URLSearchParams(searchParams)
       next.delete('addBarcode')
+      next.delete('addName')
+      next.delete('addBrand')
       setSearchParams(next, { replace: true })
     } else if (qSearch !== null) {
       setSearch(qSearch)

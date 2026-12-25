@@ -84,6 +84,10 @@ class Settings(BaseSettings):
     EXTERNAL_FX_API_KEY: str = ""
     EXTERNAL_WEBHOOK_TIMEOUT_SECONDS: int = 10
 
+    # Optional external barcode product lookup (defaults to documented OpenFoodFacts public v2 API)
+    EXTERNAL_BARCODE_LOOKUP_ENABLED: bool = True
+    EXTERNAL_BARCODE_API_URL: str = "https://world.openfoodfacts.org/api/v2/product"
+
     # Optional demo data flag (disabled by default in production)
     ALLOW_DEMO_DATA_IMPORT: bool = True
 

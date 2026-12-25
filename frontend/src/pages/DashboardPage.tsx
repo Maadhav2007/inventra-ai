@@ -293,6 +293,41 @@ export function DashboardPage() {
           )}
         </div>
 
+        {/* Products by Category (live counts for every DB category) */}
+        <div className="card p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-slate-900">Products by Category</h3>
+            <span className="text-[11px] text-slate-500">Live DB grouping</span>
+          </div>
+          {charts?.category_products?.length > 0 ? (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={charts.category_products}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="category" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    formatter={(val: any, name: any) => [
+                      name === 'Value' ? formatMoney(Number(val), currency) : `${val} product(s)`,
+                      name,
+                    ]}
+                  />
+                  <Bar dataKey="product_count" radius={[4, 4, 0, 0]} name="Products">
+                    {charts.category_products.map((_: any, idx: number) => (
+                      <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <EmptyState
+              title="No categories or products yet"
+              description="Create categories and assign products to see accurate category-wise counts."
+            />
+          )}
+        </div>
+
         {/* Inventory Valuation by Category */}
         <div className="card p-5">
           <h3 className="text-sm font-semibold text-slate-900 mb-4">Inventory Valuation by Category</h3>
@@ -307,7 +342,7 @@ export function DashboardPage() {
                     cx="50%"
                     cy="50%"
                     outerRadius={85}
-                    label
+                    label={({ category, value }) => `${category}: ${formatMoney(Number(value), currency)}`}
                   >
                     {charts.inventory_valuation.map((_: any, idx: number) => (
                       <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
